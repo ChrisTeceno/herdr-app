@@ -1414,12 +1414,11 @@ impl TerminalView {
         if self.link_cache.request(None) { self.link_generation.fetch_add(1, Ordering::Relaxed); }
     }
 
-    fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+    fn click_link(&mut self, pos: Point<Pixels>, how: LinkOpen, cx: &mut Context<Self>) -> bool {
         let remote = self.address.contains('/');
         if remote || crate::wsl::active().is_none() {
             if let Some((target, _)) = self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote))) {
-                Self::open_link(target, cx);
-                return true;
+                return Self::open_link(target, how, cx);
             }
             return false;
         }
@@ -1427,8 +1426,7 @@ impl TerminalView {
         self.link_click_resolver = None;
         if query.paths.is_empty() {
             if let Some((target, _)) = terminal {
-                Self::open_link(target, cx);
-                return true;
+                return Self::open_link(target, how, cx);
             }
             return false;
         }
@@ -1436,8 +1434,7 @@ impl TerminalView {
             && let Some(resolved) = &self.link_cache.resolved
         {
             if let Some((target, _)) = self.link_at_with(pos, |path| resolved.get(path).cloned()) {
-                Self::open_link(target, cx);
-                return true;
+                return Self::open_link(target, how, cx);
             }
             return false;
         }
@@ -1450,23 +1447,33 @@ impl TerminalView {
                 if current == query && current_terminal == terminal
                     && let Some((target, _)) = this.link_at_with(pos, |path| resolved.get(path).cloned())
                 {
-                    Self::open_link(target, cx);
+                    Self::open_link(target, how, cx);
                 }
             });
         }));
         true
     }
 
-    fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
-        match target {
-            LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
-            LinkTarget::External(click) => {
-                if let Some(target) = click.native {
-                    links::open(&target);
+    /// Opens a clicked link; false when this kind of click has nothing to do with it.
+    fn open_link(target: LinkTarget, how: LinkOpen, cx: &mut Context<Self>) -> bool {
+        match (target, how) {
+            // A plain click is for the layout's link handlers only (a web page in a browser pane).
+            (LinkTarget::External(click), LinkOpen::Handlers) => {
+                if click.handlers.is_empty() {
+                    return false;
                 }
+                cx.emit(TerminalEvent::Link(click));
             }
-            LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
+            // The link key goes to the system: its browser or the file's own app.
+            (LinkTarget::External(click), LinkOpen::System) => match click.native {
+                Some(target) => links::open(&target),
+                None if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
+                None => {}
+            },
+            (LinkTarget::Terminal(address), LinkOpen::System) => cx.emit(TerminalEvent::Peek(address)),
+            (LinkTarget::Terminal(_), LinkOpen::Handlers) => return false,
         }
+        true
     }
 
     /// The link at a window position, and where it shows. A `None` from
@@ -1858,6 +1865,23 @@ fn mouse_mods(m: Modifiers) -> GhosttyMods {
         mods |= GHOSTTY_MODS_CTRL as GhosttyMods;
     }
     mods
+}
+
+/// Which way a link click goes. Local patch: the link key (Cmd) opens in the system, and a
+/// plain click in a program that takes the mouse, or the link key with Shift anywhere, goes
+/// to the layout's link handlers.
+#[derive(Clone, Copy, PartialEq)]
+enum LinkOpen {
+    System,
+    Handlers,
+}
+
+fn handler_click(m: &Modifiers, mouse_tracking: bool) -> bool {
+    let key = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
+    if m.alt {
+        return false;
+    }
+    (key && m.shift) || (mouse_tracking && !m.platform && !m.control && !m.shift)
 }
 
 fn link_mods(m: &Modifiers) -> bool {
@@ -3385,7 +3409,9 @@ impl Render for TerminalView {
                 this.focus.focus(window, cx);
                 this.grid.borrow().request_fit();
                 cx.notify();
-                if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
+                if link_mods(&ev.modifiers) && this.click_link(ev.position, LinkOpen::System, cx) { return; }
+                let tracking = this.grid.borrow().vt.mouse_tracking();
+                if handler_click(&ev.modifiers, tracking) && this.click_link(ev.position, LinkOpen::Handlers, cx) { return; }
                 let mut g = this.grid.borrow_mut();
                 if let (Some(track), Some(thumb)) = (g.track, g.thumb)
                     && track.contains(&ev.position)
