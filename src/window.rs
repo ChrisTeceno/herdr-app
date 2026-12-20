@@ -530,6 +530,8 @@ pub struct AppWindow {
     pane_offer: Option<Instant>,
     /// Where a tab a mod is dragging (`tabs.drag`) would land in the tab in view.
     tab_zone: Option<&'static str>,
+    /// A mod's tab drag is being followed (the first move of one always writes `tabs.zone`).
+    tab_held: bool,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
     pane_grip_rows: RefCell<HashMap<String, f32>>,
@@ -679,6 +681,7 @@ impl AppWindow {
             pane_drag: None,
             pane_offer: None,
             tab_zone: None,
+            tab_held: false,
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
             win_drag: None,
@@ -5435,7 +5438,23 @@ impl AppWindow {
                 }
                 None => div().into_any_element(),
             },
-            Content::Mod { .. } => self.render_slot(&n.id, cx),
+            Content::Mod { .. } => {
+                let slot = self.render_slot(&n.id, cx);
+                // A mod pane of the tab in view gets the pane menu (rename, split, zoom, close)
+                // on a right-click its mod did not take, as a terminal pane does.
+                let in_tab = self.model.active_tab().is_some_and(|t| t.root.find(&n.id).is_some_and(Node::is_pane));
+                if !in_tab {
+                    return slot;
+                }
+                let id = n.id.clone();
+                div().size_full().flex()
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.open_menu("pane", json!({ "pane": id }), Some(ev.position), window, cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(slot)
+                    .into_any_element()
+            }
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
                     Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),

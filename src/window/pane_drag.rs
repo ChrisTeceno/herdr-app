@@ -7,8 +7,8 @@
 //!
 //! The other way round, a tab row mod dragging a tab says so in the same value
 //! (`{ tab, .. }`). While that is held over the tab in view the app shows where it would
-//! land and names the place in `tabs.zone`: "left" or "right" (a full-height pane along that
-//! edge) or "center" (beside the last pane). The mod does the move on its own mouse-up.
+//! land and names the place in `tabs.zone` as `{ zone, at }`: "left" or "right" (a full-height
+//! pane along that edge), "center" (beside the last pane) or null off the tab. The mod does the move on its own mouse-up.
 use super::*;
 use crate::layout::Edge;
 
@@ -20,6 +20,36 @@ pub(super) struct PaneDrag {
     target: Option<(String, Option<Edge>)>,
     /// Off every pane of its tab: in hand for mods (`tabs.drag`).
     outside: bool,
+    /// Held at the middle of one of the tab's own edges: dropped there, the pane runs the
+    /// whole length of that edge, with the rest of the tab beside it.
+    edge: Option<Edge>,
+}
+
+/// The middle half of each edge of the tab, a band this deep, is the drop for "along this
+/// whole edge". Nearer a corner, or further in, the pointer is over a pane as before.
+fn tab_edge(area: Bounds<Pixels>, at: Point<Pixels>, band: Pixels) -> Option<Edge> {
+    if !area.contains(&at) { return None; }
+    let x = f32::from(at.x - area.origin.x) / f32::from(area.size.width).max(1.);
+    let y = f32::from(at.y - area.origin.y) / f32::from(area.size.height).max(1.);
+    let (left, right) = (at.x - area.origin.x, area.origin.x + area.size.width - at.x);
+    let (top, bottom) = (at.y - area.origin.y, area.origin.y + area.size.height - at.y);
+    let mid = |v: f32| (0.25..=0.75).contains(&v);
+    if mid(y) && left <= band { Some(Edge::Left) }
+    else if mid(y) && right <= band { Some(Edge::Right) }
+    else if mid(x) && top <= band { Some(Edge::Top) }
+    else if mid(x) && bottom <= band { Some(Edge::Bottom) }
+    else { None }
+}
+
+/// The part of the tab a pane dropped on `edge` takes.
+fn edge_strip(mut b: Bounds<Pixels>, edge: &Edge) -> Bounds<Pixels> {
+    match edge {
+        Edge::Left => b.size.width = b.size.width * 0.33,
+        Edge::Right => { let w = b.size.width * 0.33; b.origin.x += b.size.width - w; b.size.width = w; }
+        Edge::Top => b.size.height = b.size.height * 0.33,
+        Edge::Bottom => { let h = b.size.height * 0.33; b.origin.y += b.size.height - h; b.size.height = h; }
+    }
+    b
 }
 
 /// Where a tab a mod is dragging would land: "left", "right", "center" or null.
@@ -115,7 +145,7 @@ impl AppWindow {
         if self.pane_movable(pane) {
             self.pane_drag = Some(PaneDrag {
                 pane: pane.to_owned(), tab: self.model.active_tab().unwrap().id.clone(),
-                down: at, moving: false, target: None, outside: false,
+                down: at, moving: false, target: None, outside: false, edge: None,
             });
             cx.notify();
         }
@@ -139,10 +169,12 @@ impl AppWindow {
             return;
         }
         d.moving = true;
-        let target = self.pane_target(at);
-        let outside = target.is_none() && !self.over_tab_panes(at);
+        let edge = self.tab_area().and_then(|area| tab_edge(area, at, settings::z(56.)));
+        let target = if edge.is_some() { None } else { self.pane_target(at) };
+        let outside = edge.is_none() && target.is_none() && !self.over_tab_panes(at);
         let d = self.pane_drag.as_mut().unwrap();
         d.target = target;
+        d.edge = edge;
         if outside != d.outside {
             d.outside = outside;
             mods::set_shared(OFFERED.into(), if outside { offer(&d.pane, false) } else { Value::Null });
@@ -165,17 +197,32 @@ impl AppWindow {
         tab.shown().visible_blocks().into_iter().filter_map(|n| bounds.get(&n.id).copied()).reduce(|a, b| a.union(&b))
     }
 
-    /// Follows a tab a mod is dragging: which part of the tab in view it is over.
+    /// Follows a tab a mod is dragging: which part of the tab in view it is over. The
+    /// shared value is `{ zone, at }` and is written only while the button is down, so the
+    /// mod's own mouse-up handler still finds the place the tab was let go at.
     fn tab_hover(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
         let held = pressed && self.pane_drag.is_none()
             && mods::shared(OFFERED).is_some_and(|v| v.get("tab").is_some_and(Value::is_string));
-        let zone = held.then(|| self.tab_area()).flatten().filter(|b| b.contains(&at)).map(|b| {
+        if !held {
+            if self.tab_zone.take().is_some() { cx.notify(); }
+            self.tab_held = false;
+            return;
+        }
+        let zone = self.tab_area().and_then(|b| {
+            let below = at.y >= b.origin.y && at.y <= b.origin.y + b.size.height;
+            // Past the tab's right side (a side panel, a docked column) still means its right edge.
+            if below && at.x > b.origin.x + b.size.width { return Some("right"); }
+            if !b.contains(&at) { return None; }
             let x = f32::from(at.x - b.origin.x) / f32::from(b.size.width).max(1.);
-            if x < 0.25 { "left" } else if x > 0.75 { "right" } else { "center" }
+            let y = f32::from(at.y - b.origin.y) / f32::from(b.size.height).max(1.);
+            // Left and right take the outer quarters; top and bottom the outer fifths between them.
+            Some(if x < 0.25 { "left" } else if x > 0.75 { "right" } else if y < 0.2 { "top" } else if y > 0.8 { "bottom" } else { "center" })
         });
-        if zone != self.tab_zone {
+        if zone != self.tab_zone || !self.tab_held {
             self.tab_zone = zone;
-            mods::set_shared(ZONE.into(), zone.map_or(Value::Null, |z| json!(z)));
+            self.tab_held = true;
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+            mods::set_shared(ZONE.into(), json!({ "zone": zone, "at": now }));
             cx.notify();
         }
     }
@@ -210,6 +257,14 @@ impl AppWindow {
             cx.notify();
             return false;
         }
+        if let Some(edge) = d.edge {
+            if self.pane_movable(&d.pane) && self.model.edge_pane(&d.pane, edge) {
+                self.sync(window, cx);
+            }
+            cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
+            cx.notify();
+            return true;
+        }
         if self.pane_movable(&d.pane)
             && let Some((target, edge)) = target
             && self.model.move_pane(&d.pane, &target, edge)
@@ -234,15 +289,24 @@ impl AppWindow {
             Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
                 .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
         });
+        // A pane held at the middle of one of the tab's edges: the strip it would fill.
+        let preview = preview.or_else(|| {
+            let edge = self.pane_drag.as_ref()?.edge.as_ref()?;
+            let b = edge_strip(self.tab_area()?, edge);
+            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
+                .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
+        });
         // A tab in a mod's hand: the strip it would fill, or the whole tab for "beside the last pane".
         let preview = preview.or_else(|| {
             let zone = self.tab_zone?;
-            let mut b = self.tab_area()?;
-            match zone {
-                "left" => b.size.width = b.size.width * 0.33,
-                "right" => { let w = b.size.width * 0.33; b.origin.x += b.size.width - w; b.size.width = w; }
-                _ => {}
-            }
+            let b = self.tab_area()?;
+            let b = match zone {
+                "left" => edge_strip(b, &Edge::Left),
+                "right" => edge_strip(b, &Edge::Right),
+                "top" => edge_strip(b, &Edge::Top),
+                "bottom" => edge_strip(b, &Edge::Bottom),
+                _ => b,
+            };
             Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
                 .bg(c("accent").opacity(if zone == "center" { 0.08 } else { 0.18 })).border_2().border_color(c("accent")).into_any_element())
         });
@@ -295,6 +359,18 @@ mod tests {
             (890., 400., Some(Some(Edge::Right))), (500., 210., Some(Some(Edge::Top))),
             (500., 590., Some(Some(Edge::Bottom))), (99., 400., None)] {
             assert_eq!(drop_zone(b, point(px(x), px(y))), expected);
+        }
+    }
+    #[test]
+    fn the_middle_of_each_tab_edge_is_its_own_drop() {
+        use super::tab_edge;
+        let b = Bounds::new(point(px(100.), px(200.)), size(px(800.), px(400.)));
+        let band = px(56.);
+        for (x, y, expected) in [(110., 400., Some(Edge::Left)), (890., 400., Some(Edge::Right)),
+            (500., 210., Some(Edge::Top)), (500., 590., Some(Edge::Bottom)),
+            // A corner, the middle, and just past the band are a pane's as before.
+            (110., 210., None), (500., 400., None), (160., 400., None), (99., 400., None)] {
+            assert_eq!(tab_edge(b, point(px(x), px(y)), band), expected, "at {x},{y}");
         }
     }
     #[test]
