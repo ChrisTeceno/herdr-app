@@ -1,4 +1,14 @@
 //! App-owned pane grips and drag gestures, independent of header mods.
+//!
+//! A pane dragged off its tab's panes is offered to mods: while it is out there the shared
+//! value `tabs.drag` is `{ pane, at }`, the drag layer stops occluding, and the release is
+//! left to reach whatever is under the pointer (a tab row or sidebar mod that moves the
+//! pane to a tab or a space). Released, the value carries `released: true` for a moment.
+//!
+//! The other way round, a tab row mod dragging a tab says so in the same value
+//! (`{ tab, .. }`). While that is held over the tab in view the app shows where it would
+//! land and names the place in `tabs.zone`: "left" or "right" (a full-height pane along that
+//! edge) or "center" (beside the last pane). The mod does the move on its own mouse-up.
 use super::*;
 use crate::layout::Edge;
 
@@ -8,6 +18,20 @@ pub(super) struct PaneDrag {
     down: Point<Pixels>,
     moving: bool,
     target: Option<(String, Option<Edge>)>,
+    /// Off every pane of its tab: in hand for mods (`tabs.drag`).
+    outside: bool,
+}
+
+/// Where a tab a mod is dragging would land: "left", "right", "center" or null.
+const ZONE: &str = "tabs.zone";
+/// The shared value mods read while a pane is dragged off its tab.
+pub(super) const OFFERED: &str = "tabs.drag";
+/// How long a released offer stays readable, so a mod's own mouse-up handler finds it.
+const OFFER_LINGERS: Duration = Duration::from_millis(1500);
+
+fn offer(pane: &str, released: bool) -> Value {
+    let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    json!({ "pane": pane, "at": at, "released": released })
 }
 
 /// The outer quarter of a pane chooses its nearest edge; the middle swaps.
@@ -91,7 +115,7 @@ impl AppWindow {
         if self.pane_movable(pane) {
             self.pane_drag = Some(PaneDrag {
                 pane: pane.to_owned(), tab: self.model.active_tab().unwrap().id.clone(),
-                down: at, moving: false, target: None,
+                down: at, moving: false, target: None, outside: false,
             });
             cx.notify();
         }
@@ -116,12 +140,57 @@ impl AppWindow {
         }
         d.moving = true;
         let target = self.pane_target(at);
-        self.pane_drag.as_mut().unwrap().target = target;
+        let outside = target.is_none() && !self.over_tab_panes(at);
+        let d = self.pane_drag.as_mut().unwrap();
+        d.target = target;
+        if outside != d.outside {
+            d.outside = outside;
+            mods::set_shared(OFFERED.into(), if outside { offer(&d.pane, false) } else { Value::Null });
+        }
         cx.notify();
     }
 
+    /// Over any pane of the dragged pane's tab, its own included.
+    fn over_tab_panes(&self, at: Point<Pixels>) -> bool {
+        let Some(d) = self.pane_drag.as_ref() else { return false };
+        let Some(tab) = self.model.active_tab().filter(|t| t.id == d.tab) else { return false };
+        let bounds = self.bounds.borrow();
+        tab.shown().visible_blocks().into_iter().any(|n| bounds.get(&n.id).is_some_and(|b| b.contains(&at)))
+    }
+
+    /// The area the tab in view's panes cover.
+    fn tab_area(&self) -> Option<Bounds<Pixels>> {
+        let tab = self.model.active_tab()?;
+        let bounds = self.bounds.borrow();
+        tab.shown().visible_blocks().into_iter().filter_map(|n| bounds.get(&n.id).copied()).reduce(|a, b| a.union(&b))
+    }
+
+    /// Follows a tab a mod is dragging: which part of the tab in view it is over.
+    fn tab_hover(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
+        let held = pressed && self.pane_drag.is_none()
+            && mods::shared(OFFERED).is_some_and(|v| v.get("tab").is_some_and(Value::is_string));
+        let zone = held.then(|| self.tab_area()).flatten().filter(|b| b.contains(&at)).map(|b| {
+            let x = f32::from(at.x - b.origin.x) / f32::from(b.size.width).max(1.);
+            if x < 0.25 { "left" } else if x > 0.75 { "right" } else { "center" }
+        });
+        if zone != self.tab_zone {
+            self.tab_zone = zone;
+            mods::set_shared(ZONE.into(), zone.map_or(Value::Null, |z| json!(z)));
+            cx.notify();
+        }
+    }
+
+    /// Takes back an offer no mod took: called on pointer moves once nothing is dragged.
+    fn expire_offer(&mut self) {
+        if self.pane_offer.is_some_and(|since| since.elapsed() > OFFER_LINGERS) {
+            self.pane_offer = None;
+            mods::set_shared(OFFERED.into(), Value::Null);
+        }
+    }
+
     pub(super) fn cancel_pane_drag(&mut self, cx: &mut Context<Self>) {
-        if self.pane_drag.take().is_some() {
+        if let Some(d) = self.pane_drag.take() {
+            if d.outside { mods::set_shared(OFFERED.into(), Value::Null); }
             cx.notify();
         }
     }
@@ -132,6 +201,14 @@ impl AppWindow {
         if !d.moving {
             cx.notify();
             return true;
+        }
+        if d.outside {
+            // Let go off the tab's panes: the release goes on to the mod under the pointer.
+            mods::set_shared(OFFERED.into(), offer(&d.pane, true));
+            self.pane_offer = Some(Instant::now());
+            cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
+            cx.notify();
+            return false;
         }
         if self.pane_movable(&d.pane)
             && let Some((target, edge)) = target
@@ -157,10 +234,30 @@ impl AppWindow {
             Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
                 .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
         });
+        // A tab in a mod's hand: the strip it would fill, or the whole tab for "beside the last pane".
+        let preview = preview.or_else(|| {
+            let zone = self.tab_zone?;
+            let mut b = self.tab_area()?;
+            match zone {
+                "left" => b.size.width = b.size.width * 0.33,
+                "right" => { let w = b.size.width * 0.33; b.origin.x += b.size.width - w; b.size.width = w; }
+                _ => {}
+            }
+            Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
+                .bg(c("accent").opacity(if zone == "center" { 0.08 } else { 0.18 })).border_2().border_color(c("accent")).into_any_element())
+        });
+        // A pane in hand off its tab: say where it can go, beside the pointer.
+        let carried = self.pane_drag.as_ref().filter(|d| d.outside).map(|_| {
+            let at = self.pointer;
+            div().absolute().left(at.x + settings::z(14.)).top(at.y + settings::z(14.))
+                .px(settings::z(8.)).py(settings::z(4.)).rounded(settings::z(6.))
+                .bg(c("accent")).text_color(c("background")).text_size(settings::z(11.5))
+                .child("Drop on a tab, the tab bar or a space").into_any_element()
+        });
         let this = cx.entity().downgrade();
         div().id("pane-drag-layer").absolute().inset_0()
-            .when(self.pane_drag.is_some(), |d| d.occlude().cursor(CursorStyle::ClosedHand))
-            .children(preview).child(canvas(
+            .when(self.pane_drag.as_ref().is_some_and(|d| !d.outside), |d| d.occlude().cursor(CursorStyle::ClosedHand))
+            .children(preview).children(carried).child(canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 let t = this.clone();
@@ -168,6 +265,9 @@ impl AppWindow {
                     if phase == DispatchPhase::Capture {
                         let _ = t.update(cx, |this, cx| {
                             this.pane_hover(ev.position, cx);
+                            if this.pane_drag.is_none() { this.expire_offer(); }
+                            if this.pane_drag.as_ref().is_some_and(|d| d.outside) { this.pointer = ev.position; }
+                            this.tab_hover(ev.position, ev.pressed_button == Some(MouseButton::Left), cx);
                             this.pane_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx);
                         });
                     }

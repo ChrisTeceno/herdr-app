@@ -526,6 +526,10 @@ pub struct AppWindow {
     swapped: HashMap<String, String>,
     float_drag: Option<floats::FloatDrag>,
     pane_drag: Option<pane_drag::PaneDrag>,
+    /// When a pane dragged off its tab was let go, until the offer to mods is taken back.
+    pane_offer: Option<Instant>,
+    /// Where a tab a mod is dragging (`tabs.drag`) would land in the tab in view.
+    tab_zone: Option<&'static str>,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
     pane_grip_rows: RefCell<HashMap<String, f32>>,
@@ -673,6 +677,8 @@ impl AppWindow {
             swapped: HashMap::new(),
             float_drag: None,
             pane_drag: None,
+            pane_offer: None,
+            tab_zone: None,
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
             win_drag: None,
@@ -3860,6 +3866,23 @@ impl AppWindow {
                 };
                 if let Err(e) = self.resize_pane(&pane, &dir, amount) {
                     return self.fail(e);
+                }
+                self.save();
+            }
+            "pane.edge" => {
+                use crate::layout::Edge;
+                let edge = match Self::arg(a, "edge") {
+                    Some("left") => Edge::Left,
+                    Some("right") => Edge::Right,
+                    Some("top") => Edge::Top,
+                    Some("bottom") => Edge::Bottom,
+                    _ => return self.fail("pane.edge needs edge: left, right, top or bottom"),
+                };
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
+                    return self.fail("no pane to move");
+                };
+                if !self.model.edge_pane(&pane, edge) {
+                    return self.fail(format!("pane {pane:?} cannot move to an edge: it is alone in its tab or not a pane"));
                 }
                 self.save();
             }

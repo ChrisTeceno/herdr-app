@@ -390,6 +390,27 @@ impl Model {
         true
     }
 
+    /// Puts a pane along one whole edge of its tab: everything else in the tab sits beside it.
+    pub fn edge_pane(&mut self, pane: &str, edge: crate::layout::Edge) -> bool {
+        use crate::layout::{Edge, Size};
+        let Some(tab) = self.tab_of(pane) else { return false };
+        if !tab.root.find(pane).is_some_and(Node::is_pane) || tab.root.panes().len() < 2 {
+            return false;
+        }
+        let mut rest = tab.root.clone();
+        let Some(mut node) = rest.remove(pane) else { return false };
+        node.size = Some(Size::Weight { weight: 1.0 });
+        rest.size = Some(Size::Weight { weight: 2.0 });
+        let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
+        let machine = self.space_of(pane).and_then(|s| s.machine.clone());
+        let container = self.fresh_id_on("s", machine.as_deref());
+        let children = if matches!(edge, Edge::Left | Edge::Top) { vec![node, rest] } else { vec![rest, node] };
+        let tab = self.tab_of_mut(pane).unwrap();
+        tab.root = Node::container(container, axis, children);
+        tab.focus(pane);
+        true
+    }
+
     pub fn swap_panes(&mut self, pane: &str, target: &str) -> Result<(), String> {
         let is_pane = |m: &Model, id: &str| m.tab_of(id).and_then(|c| c.root.find(id)).is_some_and(Node::is_pane);
         if !is_pane(self, pane) {
