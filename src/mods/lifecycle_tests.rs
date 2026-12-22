@@ -461,6 +461,87 @@ export default class extends View {
 }
 
 #[gpui::test]
+fn drag_paths_owned_by_the_system_still_drop_inside_the_window(cx: &mut TestAppContext) {
+    use gpui::{ExternalPaths, FileDropEvent, InputEvent, MouseButton, point, px};
+    cx.update(herdr_shell::init);
+    let fixture = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+export default class extends View {
+  render() { return div().id("source").w(180).h(80).drag_paths(["PATH"], {on: "server", local: true}); }
+}"#);
+    let path = fixture.0.join("main.js");
+    let source = std::fs::read_to_string(&path).unwrap().replace("PATH", path.to_str().unwrap());
+    std::fs::write(&path, source).unwrap();
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let drops = Rc::new(RefCell::new(Vec::new()));
+    let observed = drops.clone();
+    let window = cx.add_window(|window, cx| PathDropTarget {
+        root: runtime.try_load(&fixture.0, window, cx).unwrap(), drops: observed,
+    });
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    visual.test_window(*window.deref()).set_start_external_drag_result(true);
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.run_until_parked();
+    for inside in [true, false] {
+        visual.simulate_mouse_down(point(px(20.), px(20.)), MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(point(px(35.), px(35.)), MouseButton::Left, Default::default());
+        visual.update(|window, cx| {
+            assert!(!cx.has_active_drag(), "the system has the drag");
+            let position = point(px(250.), px(150.));
+            let paths = ExternalPaths([path.clone()].into_iter().collect());
+            window.dispatch_event(FileDropEvent::Entered { position, paths }.to_platform_input(), cx);
+            assert!(cx.has_active_drag(), "it comes back over the window");
+            window.draw(cx).clear(cx);
+            if inside {
+                window.dispatch_event(FileDropEvent::Pending { position }.to_platform_input(), cx);
+                window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+            }
+            window.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+            window.dispatch_event(FileDropEvent::Ended.to_platform_input(), cx);
+            assert!(!cx.has_active_drag());
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    assert_eq!(*drops.borrow(), vec![herdr_shell::DraggedPaths {
+        paths: vec![path.to_string_lossy().into_owned()], on: Some("server".into()),
+    }], "a drop inside keeps its machine; one outside drops nothing here");
+}
+
+#[gpui::test]
+fn drag_paths_leave_the_window_only_for_files_on_this_computer(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point, px};
+    cx.update(herdr_shell::init);
+    let here = Fixture::new("");
+    let file = here.0.join("a b.txt");
+    std::fs::write(&file, "x").unwrap();
+    let missing = here.0.join("gone.txt");
+    let all = vec![(file.clone(), false), (here.0.clone(), true)];
+    for (options, expected) in [
+        ("{}", all.clone()), ("{on: null}", all.clone()), ("{on: \"server\"}", vec![]),
+        ("{on: \"server\", local: true}", all), ("{local: false}", vec![]),
+    ] {
+        let paths = json!([file, missing, here.0]);
+        let fixture = Fixture::new(&format!(r#"
+import {{ View, div }} from "gpui-kit";
+export default class extends View {{
+  render() {{ return div().id("source").w(180).h(80).drag_paths({paths}, {options}); }}
+}}"#));
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+        let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        visual.simulate_mouse_down(point(px(20.), px(20.)), MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(point(px(35.), px(35.)), MouseButton::Left, Default::default());
+        assert_eq!(visual.test_window(*window.deref()).external_drag_files(), expected, "{options}: as the drag starts");
+        visual.simulate_mouse_move(point(px(-20.), px(35.)), MouseButton::Left, Default::default());
+        assert_eq!(visual.test_window(*window.deref()).external_drag_files(), expected, "{options}: handed over once");
+        visual.update(|window, cx| { cx.stop_active_drag(window); });
+    }
+}
+
+#[gpui::test]
 fn file_drags_from_other_apps_report_the_held_button(cx: &mut TestAppContext) {
     use gpui::{ExternalPaths, FileDropEvent, InputEvent};
     cx.update(herdr_shell::init);

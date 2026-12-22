@@ -682,7 +682,8 @@ impl TestAppContext {
     }
 
     /// Returns the `TestWindow` backing the given handle.
-    pub(crate) fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
+    // HERDR: public, so app tests can see files handed to a native drag.
+    pub fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
         test_window(&self.app, window)
     }
 

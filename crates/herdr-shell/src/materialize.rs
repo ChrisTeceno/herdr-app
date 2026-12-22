@@ -387,6 +387,8 @@ struct Behavior {
     on_mouse_down_out: Option<CallbackId>,
     on_drop: Option<CallbackId>,
     drag_paths: Option<crate::DraggedPaths>,
+    /// HERDR: the `drag_paths` files are on this computer, so other apps can take them.
+    drag_paths_local: bool,
     /// Wheel and trackpad scrolling over this element.
     on_scroll_wheel: Option<CallbackId>,
     /// A trackpad pinch over this element, on platforms that report one.
@@ -2197,6 +2199,10 @@ where
             cx.stop_propagation();
             cx.new(|_| crate::drag_paths::DraggedPathsPreview { paths: paths.clone(), cursor_offset })
         });
+        // HERDR: the system carries files that are really here, so other apps can take them.
+        if behavior.drag_paths_local {
+            element = element.external_drag_payload(|paths: &crate::DraggedPaths, _, _| paths.external_payload());
+        }
     }
     if let Some(callback) = behavior.on_drop {
         let runtime = Rc::downgrade(runtime);
@@ -3815,6 +3821,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "drag_paths" => {
             behavior.drag_paths = args.first().and_then(|v| v.as_str().ok())
                 .and_then(|v| serde_json::from_str(v).ok());
+            behavior.drag_paths_local = args.get(1).is_some_and(|v| v.is_truthy());
         }
         "href" => {
             behavior.href = args

@@ -6654,7 +6654,11 @@ globalThis.__gpui = (() => {
     if (on !== null && (typeof on !== "string" || !on)) {
       throw new TypeError("drag_paths options.on must be a machine name or null");
     }
-    __apply(this.__id, "drag_paths", [JSON.stringify({paths, on})]);
+    const local = options.local ?? on === null;
+    if (typeof local !== "boolean") {
+      throw new TypeError("drag_paths options.local must be a boolean");
+    }
+    __apply(this.__id, "drag_paths", [JSON.stringify({paths, on}), local]);
     return this;
   };
   methods.drag_tab = function (group, index) {

@@ -10,6 +10,16 @@ pub struct DraggedPaths {
     pub on: Option<String>,
 }
 
+impl DraggedPaths {
+    /// The files as another app takes them. None when none of them is on this computer.
+    pub(crate) fn external_payload(&self) -> Option<gpui::ExternalDragPayload> {
+        let files: Vec<_> = self.paths.iter().map(std::path::PathBuf::from)
+            .filter_map(|path| std::fs::metadata(&path).ok().map(|meta| (path, meta.is_dir())))
+            .collect();
+        (!files.is_empty()).then(|| gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(files)))
+    }
+}
+
 pub(crate) struct DraggedPathsPreview {
     pub paths: DraggedPaths,
     pub cursor_offset: Point<Pixels>,

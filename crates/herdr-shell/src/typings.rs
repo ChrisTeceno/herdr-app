@@ -1490,8 +1490,11 @@ const ELEMENT_METHODS: &str = r#"    /**
      * Makes a plain layout element a native file/folder drag source. Paths are
      * absolute on `on` (a host-owned machine name); omitted/null means local.
      * The payload keeps its source machine, and an ordinary click still works.
+     * Files on this computer can also be dropped onto
+     * other apps. `local`: whether they are (default: `on` is omitted/null); set
+     * it for a machine that is another core on this same computer.
      */
-    drag_paths<Self extends Element>(this: Self, paths: string[], options?: { on?: string | null }): Self;
+    drag_paths<Self extends Element>(this: Self, paths: string[], options?: { on?: string | null; local?: boolean }): Self;
     /** Files dropped from outside the app, as absolute paths. Use on a plain layout element. */
     on_drop<Self extends Element>(this: Self, handler: (event: { paths: string[] }, cx: Context) => void): Self;
     /**

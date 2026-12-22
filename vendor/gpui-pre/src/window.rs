@@ -746,6 +746,11 @@ type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub(crate) type AnyMouseListener =
     Box<dyn FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>;
+/// HERDR: while this global is set, a drag with an external payload goes to the platform as it
+/// starts, not when the pointer leaves the window, so other apps can be reached over or through it.
+pub struct ExternalDragsStartAtOnce;
+impl Global for ExternalDragsStartAtOnce {}
+
 // HERDR: non-consuming mouse observer invoked between capture and bubble.
 type AnyMouseObserver = Box<dyn FnMut(&dyn Any, &mut Window, &mut App) + 'static>;
 
@@ -6514,7 +6519,10 @@ impl Window {
         if mouse_move.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        if Bounds::new(Point::default(), self.viewport_size).contains(&mouse_move.position) {
+        // HERDR: a window that fills the screen has no outside for the pointer to reach.
+        if !cx.has_global::<ExternalDragsStartAtOnce>()
+            && Bounds::new(Point::default(), self.viewport_size).contains(&mouse_move.position)
+        {
             return;
         }
         if !self.platform_window.can_start_external_drag() {

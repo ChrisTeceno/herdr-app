@@ -283,6 +283,8 @@ pub fn init(cx: &mut App) {
     // match master. Paragraph BiDi alignment (unicode_bidi::get_base_direction)
     // still derives from each paragraph's own text independently.
     gpui_base::LayoutDirection::Ltr.set_global(cx);
+    // HERDR: files dragged from a mod can go to other apps even from a full-screen window.
+    cx.set_global(gpui::ExternalDragsStartAtOnce);
     style::init();
 }
 
