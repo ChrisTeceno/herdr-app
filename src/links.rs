@@ -331,6 +331,8 @@ fn can_verify_handler_path(path: &Path) -> bool {
 pub enum Kind {
     Url,
     File,
+    /// A picture a program drew in the terminal; the pattern sees the text above it.
+    Picture,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -394,8 +396,10 @@ impl Resolved {
             let Some(rule) = rules.iter().find(|rule| match rule.kind {
                 Kind::Url => is_url && rule.pattern.is_match(raw),
                 Kind::File => file_spelling.is_some_and(|path| rule.pattern.is_match(path)),
+                Kind::Picture => false,
             }) else { continue };
             let link = match rule.kind {
+                Kind::Picture => continue,
                 Kind::Url => url_link.get_or_insert_with(|| json!({"kind": "url", "raw": raw, "url": raw})),
                 Kind::File => file_link.get_or_insert_with(|| {
                     let url_file;
@@ -436,6 +440,24 @@ impl Resolved {
         let native = if remote && file_spelling.is_some() { None } else { native };
         Some(Click { handlers, native })
     }
+}
+
+/// The mods that open a picture with this text above it, in order.
+pub fn picture_handlers(above: &str, active: &Handlers) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (id, rules) in active {
+        if !names.contains(id) && rules.iter().any(|rule| rule.kind == Kind::Picture && rule.pattern.is_match(above)) {
+            names.push(id.clone());
+        }
+    }
+    names
+}
+
+/// A click on a picture. `path` holds the pixels the terminal has; the program may
+/// have shrunk them, so a mod that knows the original can use `above` to find it.
+pub fn picture_click(handlers: Vec<String>, above: &str, path: &Path) -> Click {
+    let link = json!({"kind": "picture", "raw": "", "path": path.to_str(), "above": above});
+    Click { handlers: handlers.into_iter().map(|id| (id, link.clone())).collect(), native: None }
 }
 
 fn native_click(native: Target) -> Click {
@@ -669,6 +691,7 @@ mod tests {
             let expected_payload = handled.map(|(kind, expected_raw)| {
                 assert_eq!(raw, Some(expected_raw), "{text}");
                 match kind {
+                    Kind::Picture => unreachable!("not a link in the text"),
                     Url => json!({"kind":"url", "raw":expected_raw, "url":expected_raw}),
                     File => {
                         let path = match &expected_pass { Some(Target::File(path)) => Some(path.as_path()), _ => None };
