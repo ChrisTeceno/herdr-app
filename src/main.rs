@@ -241,7 +241,10 @@ fn main() {
             })
             .detach();
             #[cfg(target_os = "macos")]
-            macos::init(cx);
+            {
+                macos::init(cx);
+                badge::icon_without_bundle();
+            }
             window::follow_notification_clicks(cx);
             if fresh {
                 let width = cx.primary_display().map(|d| f32::from(d.bounds().size.width));
