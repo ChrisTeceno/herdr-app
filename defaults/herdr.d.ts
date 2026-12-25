@@ -71,7 +71,9 @@ export function playSound(sound: string): null;
  * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
  *   pane.resize {direction, pane?, px?},
  *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target},
- *   pane.edge {edge: "left" | "right" | "top" | "bottom", pane?}.
+ *   pane.edge {edge: "left" | "right" | "top" | "bottom", pane?},
+ *   pane.cover {pane?, mod?, props?} (a mod over a terminal pane for now, on this screen; no mod: the terminal again).
+ *     The mod gets props().pane and props().terminal; the terminal keeps running underneath at its size.
  *   Pane menus get target { pane, terminal }.
  * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
@@ -242,6 +244,8 @@ export interface PaneInfo {
   program: Program;
   focused: boolean;
   zoomed: boolean;
+  /** The mod drawn over this terminal pane (`pane.cover`), or null. Live. */
+  cover?: string | null;
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
   movable: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */

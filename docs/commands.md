@@ -287,6 +287,16 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 | `pane` | no |
 | `target` | no |
 
+## `pane.cover`
+
+Draw a mod over a terminal pane (default: the focused one) for now, on this screen only: the terminal keeps running underneath at its size (no mod: the terminal again).
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `mod` | no |
+| `props` | no |
+
 ## `pane.edge`
 
 Put a pane (default: the focused one) along a whole edge of its tab: "left", "right", "top" or "bottom". The rest of the tab sits beside it.

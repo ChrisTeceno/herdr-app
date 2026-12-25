@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 const HEADER_HEIGHT: f32 = 30.0;
-const HANDLE: f32 = 6.0;
+const HANDLE: f32 = 10.0;
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
@@ -356,6 +356,8 @@ struct PendingTerminalChange {
 
 /// The slot of a terminal shown in a pane in place of its own (`<pane>#swap`).
 const SWAP: &str = "#swap";
+/// The slot of a mod drawn over a terminal pane (`<pane>#cover`).
+const COVER: &str = "#cover";
 
 /// The share of the script VM's heap ceiling past which a mod edit starts a
 /// new VM instead of reloading into the old one (`files_changed`).
@@ -524,6 +526,9 @@ pub struct AppWindow {
     /// Panes showing another terminal for now (pane → address), e.g. a sub-agent
     /// looked at in place of its parent. Not saved; the pane keeps its own.
     swapped: HashMap<String, String>,
+    /// Terminal panes a mod is drawn over for now (pane → mod). The terminal stays
+    /// attached underneath and keeps its size. Not saved, and only on this screen.
+    covers: HashMap<String, Instance>,
     float_drag: Option<floats::FloatDrag>,
     pane_drag: Option<pane_drag::PaneDrag>,
     /// When a pane dragged off its tab was let go, until the offer to mods is taken back.
@@ -677,6 +682,7 @@ impl AppWindow {
             agent: None,
             agent_focused: None,
             swapped: HashMap::new(),
+            covers: HashMap::new(),
             float_drag: None,
             pane_drag: None,
             pane_offer: None,
@@ -1591,6 +1597,9 @@ impl AppWindow {
                 if let Some(a) = self.swapped.get(&n.id) {
                     terms.push((format!("{}{SWAP}", n.id), a.clone()));
                 }
+                if let Some(inst) = self.covers.get(&n.id) {
+                    mods.push((format!("{}{COVER}", n.id), inst.clone()));
+                }
             }
         }
         for o in &self.overlays {
@@ -1653,6 +1662,9 @@ impl AppWindow {
                     out.insert(slot, i);
                 }
             }
+        }
+        for (pane, inst) in &self.covers {
+            out.insert(format!("{pane}{COVER}"), inst.clone());
         }
         for o in &self.overlays {
             if let Some(c) = self.copies.get(&o.slot) {
@@ -1834,6 +1846,7 @@ impl AppWindow {
         self.model.order_spaces();
         let (model, live) = (&self.model, &self.live);
         self.swapped.retain(|p, a| model.address_of(p).is_some() && live.contains_key(a));
+        self.covers.retain(|p, _| model.address_of(p).is_some());
         let (mut terms, mods_visible) = self.visible();
         let covered: HashSet<&str> = terms.iter().filter_map(|(slot, _)| slot.strip_suffix(SWAP)).collect();
         let mut displayed: HashSet<String> = terms.iter().filter(|(slot, _)| !covered.contains(slot.as_str())).map(|(slot, _)| slot.clone()).collect();
@@ -2080,10 +2093,11 @@ impl AppWindow {
     }
 
     /// Peeks, floats and swapped-in views own keyboard focus without changing the model pane.
+    /// A covered pane's terminal isn't what the person is looking at, so it's never the default.
     fn focused_terminal(&self, window: &Window, cx: &App) -> Option<&Term> {
         self.terms.values().find(|t| t.view.read(cx).owns_keyboard_focus(window, cx))
-            .or_else(|| self.focused_pane.as_deref().and_then(|p| self.pane_term(p)))
-            .or_else(|| self.model.focused_pane().and_then(|p| self.pane_term(&p)))
+            .or_else(|| self.focused_pane.as_deref().filter(|p| !self.covers.contains_key(*p)).and_then(|p| self.pane_term(p)))
+            .or_else(|| self.model.focused_pane().filter(|p| !self.covers.contains_key(p)).and_then(|p| self.pane_term(&p)))
     }
 
     fn shown_terminal_view(&self, address: &str, window: &Window, cx: &App) -> Result<Entity<TerminalView>, String> {
@@ -2142,6 +2156,10 @@ impl AppWindow {
     }
 
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
+        // A cover takes the keyboard itself, like a mod pane.
+        if self.covers.contains_key(pane) {
+            return None;
+        }
         self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
     }
 
@@ -2273,6 +2291,7 @@ impl AppWindow {
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": self.program(addr),
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                        "cover": self.covers.get(&p.id).map(|i| i.name.clone()),
                     }));
                     let Some(status) = m.status(addr) else { continue };
                     agents.push(json!({
@@ -3985,6 +4004,25 @@ impl AppWindow {
                     self.focused_pane = None;
                 }
             }
+            "pane.cover" => {
+                let Some(p) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()).filter(|p| self.model.address_of(p).is_some()) else {
+                    return self.fail("pane.cover needs a terminal pane");
+                };
+                match Self::arg(a, "mod") {
+                    Some(name) if self.view_mod(name).is_none() => return self.fail(format!("no mod {name:?}")),
+                    Some(name) => {
+                        let inst = pane_cover_mod(&p, self.model.address_of(&p).as_deref(), name, a.get("props").unwrap_or(&Value::Null));
+                        self.covers.insert(p.clone(), inst);
+                    }
+                    None => {
+                        self.covers.remove(&p);
+                    }
+                }
+                // The keyboard moves between the terminal and what covers it.
+                if self.focused_pane.as_deref() == Some(p.as_str()) {
+                    self.focused_pane = None;
+                }
+            }
             "terminal.send_key" => {
                 let Some(keys) = Self::arg(a, "keys") else { return self.fail("terminal.send_key keys must be a string") };
                 let view = match Self::arg(a, "terminal") {
@@ -5143,7 +5181,7 @@ impl AppWindow {
         }
         if let Some(p) = &self.focused_pane {
             // Pane selection survives an input, float or dialog taking the keyboard.
-            if self.pane_term(p).is_some_and(|t| !t.view.read(cx).owns_keyboard_focus(window, cx)) {
+            if !self.covers.contains_key(p) && self.pane_term(p).is_some_and(|t| !t.view.read(cx).owns_keyboard_focus(window, cx)) {
                 return out;
             }
             if let Some(c) = self.model.active_tab()
@@ -5434,6 +5472,13 @@ impl AppWindow {
                             }
                         }))
                         .child(shown_terminal(&t.view, cx))
+                        .when(self.covers.contains_key(&n.id), |d| {
+                            d.relative()
+                                // Keeps the mouse from the terminal. The edges stay free for the dividers
+                                // beside the pane, and a divider being dragged has the whole window.
+                                .when(self.drag.is_none(), |d| d.child(div().absolute().inset(px(HANDLE / 2.0)).occlude()))
+                                .child(self.render_cover(&n.id, cx))
+                        })
                         .into_any_element()
                 }
                 None => div().into_any_element(),
@@ -5511,6 +5556,37 @@ impl AppWindow {
                 }
             },
         }
+    }
+
+    /// The mod over a covered terminal pane. It takes every press, so none reaches the
+    /// terminal; one also selects the pane, and a right-click it left opens the pane menu.
+    fn render_cover(&self, pane: &str, cx: &mut Context<Self>) -> AnyElement {
+        let (id, menu) = (pane.to_owned(), pane.to_owned());
+        let terminal = self.model.address_of(pane);
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .on_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                // A terminal left with the keyboard would take the selection back to its pane.
+                if this.terms.values().any(|t| t.focus.is_focused(window)) {
+                    this.focus.focus(window, cx);
+                }
+                if this.focused_pane.as_deref() != Some(id.as_str()) {
+                    this.model.focus_pane(&id);
+                    this.focused_pane = Some(id.clone());
+                    this.synced_model_pane = this.model.focused_pane();
+                    this.publish(cx);
+                    this.save();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                this.open_menu("pane", json!({ "pane": menu, "terminal": terminal }), Some(ev.position), window, cx);
+                cx.stop_propagation();
+            }))
+            .child(self.render_slot(&format!("{pane}{COVER}"), cx))
+            .into_any_element()
     }
 
     fn render_slot(&self, slot: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -5609,7 +5685,8 @@ impl AppWindow {
         if resizable {
             let container = n.id.clone();
             let hit = HANDLE.max(width);
-            let tracks_drag_color = n.divider.as_ref().is_some_and(|d| d.hover.is_some() || d.active.is_some());
+            // A cover lets the mouse through while a divider is dragged, so it has to draw again.
+            let redraws = !self.covers.is_empty() || n.divider.as_ref().is_some_and(|d| d.hover.is_some() || d.active.is_some());
             let handle = div()
                 .absolute()
                 .when(row, |d| d.top_0().bottom_0().left(px((width - hit) / 2.0)).w(px(hit)).cursor_col_resize())
@@ -5619,7 +5696,7 @@ impl AppWindow {
                         && this.require_document(space.machine.as_deref()).is_err() { return; }
                     this.drag = Some(Drag { container: container.clone(), index, axis });
                     cx.stop_propagation();
-                    if tracks_drag_color {
+                    if redraws {
                         cx.notify();
                     }
                 }));
@@ -6204,7 +6281,7 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
 
 fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
-        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
+        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "pane.cover" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,
@@ -6276,6 +6353,14 @@ fn pane_header_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
     props["pane"] = json!(n.id);
     props["terminal"] = json!(n.terminal());
     (format!("{}#frame", n.id), Instance { name: name.to_owned(), props })
+}
+
+/// The copy of a mod drawn over a terminal pane, told which one.
+fn pane_cover_mod(pane: &str, terminal: Option<&str>, name: &str, props: &Value) -> Instance {
+    let mut props = if props.is_object() { props.clone() } else { json!({}) };
+    props["pane"] = json!(pane);
+    props["terminal"] = json!(terminal);
+    Instance { name: name.to_owned(), props }
 }
 
 /// Every node shown on screen (hidden ones and inactive stack children skipped).
@@ -9010,6 +9095,62 @@ export default class extends View {
     }
 
     #[test]
+    fn a_cover_sits_on_one_pane_and_leaves_the_terminal_its_size() {
+        in_own_process("pane_cover");
+    }
+
+    #[gpui::test]
+    fn pane_cover(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_cover") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active", "pane": {} }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            assert!(this.model.split("pa", crate::layout::Axis::Row, "pb", "t2"));
+            this.model.select_tab("a");
+            assert!(this.model.focus_pane("pa"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.covers.insert("pa".into(), super::pane_cover_mod("pa", Some("t1"), "chat", &json!({ "x": 1 })));
+            this.sync(window, cx);
+            let slot = |this: &super::AppWindow, pane: &str| this.visible().1.into_iter().find(|(s, _)| *s == format!("{pane}{}", super::COVER)).map(|(_, i)| i.props);
+            assert_eq!(slot(this, "pa"), Some(json!({ "x": 1, "pane": "pa", "terminal": "t1" })));
+            assert_eq!(slot(this, "pb"), None);
+            assert!(this.visible().0.iter().any(|(pane, _)| pane == "pa"), "the terminal stays attached");
+            assert!(this.owned_mods().contains_key(&format!("pa{}", super::COVER)));
+            assert!(this.pane_focus("pa", cx).is_none(), "the cover has the keyboard");
+            assert!(this.focused_path(window, cx).contains("pa"), "and the pane keeps its focus look");
+        }));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let width = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read_with(cx, |this, _| this.bounds.borrow().get("pa").copied())).expect("pa was painted")
+        };
+        // Pressed on the covered side of the divider, and dragged far over the cover in one step.
+        let before = width(&view, cx);
+        let press = gpui::point(before.right() - gpui::px(3.), before.center().y);
+        cx.simulate_mouse_down(press, super::MouseButton::Left, Default::default());
+        let over = gpui::point(before.right() - gpui::px(120.), before.center().y);
+        cx.simulate_mouse_move(over, super::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(over, super::MouseButton::Left, Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let after = width(&view, cx);
+        assert!(after.size.width < before.size.width - gpui::px(100.), "{before:?} {after:?}");
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert!(this.model.focus_pane("pb"));
+            this.sync(window, cx);
+        }));
+        cx.simulate_click(after.center(), Default::default());
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"), "a click on the cover selects its pane");
+            this.run("pane.cover", json!({ "pane": "pa" }), window, cx);
+            assert!(this.covers.is_empty());
+        }));
+    }
+
+    #[test]
     fn the_veil_covers_the_panes_that_are_not_selected() {
         in_own_process("pane_veil");
     }
@@ -10679,7 +10820,7 @@ export default class Probe extends View { render() { return div().child("probe")
     #[test]
     fn composition_commands_never_default_to_a_source_pane() {
         use serde_json::json;
-        for name in ["pane.split", "pane.close", "pane.zoom", "pane.go", "pane.swap", "terminal.show"] {
+        for name in ["pane.split", "pane.close", "pane.zoom", "pane.go", "pane.swap", "pane.cover", "terminal.show"] {
             assert!(super::needs_model_pane(name, &json!({})), "{name}");
             assert!(super::needs_model_pane(name, &json!({"pane": null})), "{name}");
         }

@@ -821,6 +821,11 @@ The main ones:
   `pane.edge {edge: "left" | "right" | "top" | "bottom"}` puts `pane` (default: the
   focused one) along that whole edge of its tab, a third of it, with every other
   pane beside it. A pane alone in its tab is refused.
+  `pane.cover {mod, props?}` draws a mod over a terminal pane (default: the focused
+  one), in that pane's space only, until `pane.cover` without `mod`. The terminal
+  keeps running underneath at its size, so `terminalRows` still reads it. The mod
+  gets `props().pane` and `props().terminal`, takes the clicks and the keyboard, and
+  `panes()` names it in `cover`. It is not saved and other windows don't show it.
   A swap moves panes, not focus: the focused pane stays focused in its new place.
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
   address, then its model pane. Clicking a terminal block focuses it too.
