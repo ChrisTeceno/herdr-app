@@ -213,6 +213,8 @@ pub struct TerminalView {
     link: Option<LinkTarget>,
     /// The pointer is over a picture a click would open.
     over_picture: bool,
+    /// The pointer is over a link that a plain click hands to a mod.
+    over_link: bool,
     link_cache: LinkCache,
     link_generation: Arc<AtomicU64>,
     link_resolver: Option<Task<()>>,
@@ -419,6 +421,7 @@ impl TerminalView {
             link_handlers: Rc::default(),
             link: None,
             over_picture: false,
+            over_link: false,
             link_cache: LinkCache::default(),
             link_generation: Arc::new(AtomicU64::new(0)),
             link_resolver: None,
@@ -1559,6 +1562,15 @@ impl TerminalView {
                     target = Some(LinkTarget::External(link.click(&active)?));
                     return Some(range);
                 }
+            }
+            if scan == LinkScan::Unresolved {
+                let range = links::name(text, at)?;
+                let click = resolve(&text[range.clone()])?.click(&active)?;
+                if click.handlers.is_empty() {
+                    return None;
+                }
+                target = Some(LinkTarget::External(click));
+                return Some(range);
             }
             if scan != LinkScan::Plain {
                 return None;
@@ -3399,8 +3411,9 @@ impl Render for TerminalView {
         }
         let show_fit = self.grid.borrow().show_fit();
         let cell = cell_size(window);
-        let hover = self.grid.borrow().hover;
-        let found = match hover.filter(|_| link_mods(&window.modifiers())) {
+        let (hover, tracking) = { let g = self.grid.borrow(); (g.hover, g.vt.mouse_tracking()) };
+        let mods = window.modifiers();
+        let found = match hover.filter(|_| link_mods(&mods) || self.over_link && handler_click(&mods, tracking)) {
             Some(pos) => self.link_at(pos, cx),
             None => { self.clear_link_query(); None }
         };
@@ -3465,6 +3478,7 @@ impl Render for TerminalView {
                 if !hovered {
                     this.grid.borrow_mut().hover = None;
                     this.clear_link_query();
+                    this.over_link = false;
                     if std::mem::take(&mut this.over_picture) || this.link.is_some() {
                         cx.notify();
                     }
@@ -3534,7 +3548,9 @@ impl Render for TerminalView {
                     && (link_mods(&ev.modifiers) || handler_click(&ev.modifiers, tracking))
                     && this.picture_at(ev.position).is_some();
                 let left = std::mem::replace(&mut this.over_picture, over) != over;
-                if left || link_mods(&ev.modifiers) || this.link.is_some() {
+                this.over_link = ev.pressed_button.is_none() && !link_mods(&ev.modifiers) && handler_click(&ev.modifiers, tracking)
+                    && matches!(this.link_at(ev.position, cx), Some((LinkTarget::External(click), _)) if !click.handlers.is_empty());
+                if left || this.over_link || link_mods(&ev.modifiers) || this.link.is_some() {
                     cx.notify();
                 }
                 if !this.selecting && ev.pressed_button.is_none() {
@@ -5427,6 +5443,54 @@ mod tests {
             assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some(selected.as_str()));
         });
         crate::settings::set((*original).clone());
+    }
+
+    #[gpui::test]
+    fn a_plain_click_on_a_file_goes_to_mods_in_a_mouse_program(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(900.)).h(px(300.)).child(self.0.clone())
+            }
+        }
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "far/t1".into(), (60, 8), cx)))
+        });
+        cx.run_until_parked();
+        let terminal = root.read_with(cx, |root, _| root.0.clone());
+        terminal.update(cx, |t, cx| {
+            let rules = serde_json::from_value::<Vec<crate::links::Rule>>(serde_json::json!([{"kind": "file", "pattern": "."}])).unwrap();
+            *t.link_handlers.borrow_mut() = vec![("viewer".into(), rules.into())];
+            t.grid.borrow_mut().vt.write("\x1b[?1000h\x1b[?1006h  ~/runs/film/preview-9 (11.7M\r\n  -let-down.mp4     B)\r\n  /Users/me/film/preview-9-\u{2026}\r\n  as preview-8.mp4, and more\r\n  both a.mp4 and tide-\r\n  photo.png here\r\n".as_bytes());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let clicks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = clicks.clone();
+        let _sub = cx.update(|_, app| app.subscribe(&terminal, move |_, event: &super::TerminalEvent, _| {
+            if let super::TerminalEvent::Link(click) = event { seen.borrow_mut().push(click.handlers[0].1["raw"].as_str().unwrap().to_owned()); }
+        }));
+        for (col, row, raw) in [
+            (5., 0., Some("~/runs/film/preview-9")), (5., 1., Some("-let-down.mp4")), (5., 2., Some("/Users/me/film/preview-9-")),
+            (8., 3., Some("preview-8.mp4")), (2.5, 3., None), (25., 3., None),
+            (8., 4., Some("a.mp4")), (19., 4., Some("tide-photo.png")), (5., 5., Some("tide-photo.png")), (13., 5., None),
+        ] {
+            let pos = terminal.read_with(cx, |t, _| {
+                let g = t.grid.borrow();
+                g.origin + point(g.cell.width * col, g.cell.height * (row + 0.5))
+            });
+            clicks.borrow_mut().clear();
+            cx.simulate_mouse_move(pos, None, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(terminal.read_with(cx, |t, _| (t.over_link, t.link.is_some())), (raw.is_some(), raw.is_some()), "hover at {col},{row}");
+            cx.simulate_mouse_down(pos, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(pos, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(clicks.borrow().first().map(String::as_str), raw, "click at {col},{row}");
+        }
     }
 
     #[gpui::test]

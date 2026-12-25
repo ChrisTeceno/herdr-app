@@ -1419,7 +1419,23 @@ impl Vt {
             Some((_, text, spots, at)) => self.link_in(&text, &spots, top, at, &mut find, LinkScan::Joined),
             None if fresh => hit,
             None => self.link_in(&text, &spots, top, at, &mut find, LinkScan::Plain),
-        }.or_else(|| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved))
+        }
+        .or_else(|| self.hyphened(first.checked_sub(1)?, hovered, col, top, &mut find))
+        .or_else(|| self.hyphened(last, hovered, col, top, &mut find))
+        .or_else(|| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved))
+    }
+
+    /// A name that word wrap broke after a hyphen, over screen rows `y` and `y + 1`.
+    /// Such a row can end well short of the right edge.
+    fn hyphened(&self, y: u32, hovered: u32, col: u16, top: u32, find: &mut impl FnMut(&str, usize, LinkScan) -> Option<std::ops::Range<usize>>) -> Option<LinkHit> {
+        let rows = [self.link_row(y)?, self.link_row(y + 1)?];
+        let broken = rows[0].text.trim_end().strip_suffix('-').is_some_and(|name| name.ends_with(char::is_alphanumeric));
+        if rows[0].wraps || !broken {
+            return None;
+        }
+        let (text, spots) = link_text(&rows);
+        let at = spots.iter().position(|s| s.y == hovered && s.x <= col && col < s.x + s.width)?;
+        self.link_in(&text, &spots, top, at, find, LinkScan::Unresolved).filter(|hit| hit.spans.len() == 2)
     }
 
     /// Whether the terminal wrapped screen row `y` onto the next.

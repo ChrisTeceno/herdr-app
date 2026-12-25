@@ -1210,7 +1210,8 @@ Herdr offers the same URLs and paths it detects for native clicks, including
 recognized paths that are missing or remote. Rules use Rust regex search.
 File rules match decoded `file:` paths, and URL rules match the full URI.
 Each mod gets the link kind from its first matching rule. Plain paths use the
-native diagnostic suffix fallback. Bare filenames and backslash paths are skipped.
+native diagnostic suffix fallback. A bare file name with a common ending
+(`film.mp4`, `main.rs:12`) goes to mods only; backslash paths are skipped.
 The first time a mod has link rules on a personal layout, Herdr adds it to
 that layout. Edit `link_handlers` to reorder or remove it.
 

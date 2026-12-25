@@ -46,6 +46,37 @@ pub fn find(text: &str, at: usize) -> Option<Range<usize>> {
     None
 }
 
+/// Endings a bare file name needs to count as one. Without them `e.g` or `foo.bar` would.
+const NAME_ENDINGS: &str = "aac aiff avi bash bmp c cc cfg conf cpp cs css csv dart diff dmg doc docx epub flac gif go h heic hpp htm html ini ipynb java jpeg jpg js json jsonl jsx kt lock log lua m4a m4v md mdx mjs mkv mov mp3 mp4 ogg patch pdf php plist png ppt pptx proto psd py rb rs rtf scss sh sql svelte svg swift tif tiff toml ts tsx txt vue wav webm webp xls xlsx xml yaml yml zig zip zsh";
+
+/// The bare file name under byte `at`, such as `film.mp4` or `main.rs:12`. The program
+/// may say its folder elsewhere, so only a mod can tell which file it is.
+pub fn name(text: &str, at: usize) -> Option<Range<usize>> {
+    let allowed = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '+');
+    // In a line number, the name is what's before it.
+    let start_from = text[..at].rfind(|c: char| !(c.is_ascii_digit() || c == ':')).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let at_name = if text[start_from..].starts_with(':') && start_from > 0 { start_from - 1 } else { at };
+    if !text.get(at_name..)?.chars().next().is_some_and(allowed) {
+        return None;
+    }
+    let start = text[..at_name].char_indices().rev().find(|(_, c)| !allowed(*c)).map_or(0, |(i, c)| i + c.len_utf8());
+    let end = text[at_name..].char_indices().find(|(_, c)| !allowed(*c)).map_or(text.len(), |(i, _)| at_name + i);
+    let bare = text[start..end].trim_end_matches('.');
+    let (stem, ending) = bare.rsplit_once('.')?;
+    let joined = |c: char| matches!(c, '/' | '\\' | '~' | '$');
+    if stem.is_empty() || !NAME_ENDINGS.split(' ').any(|e| e.eq_ignore_ascii_case(ending)) || text[..start].ends_with(joined) || text[end..].starts_with(['/', '(']) {
+        return None;
+    }
+    let mut end = start + bare.len();
+    for _ in 0..2 {
+        let digits = text[end..].strip_prefix(':').map_or(0, |rest| rest.bytes().take_while(u8::is_ascii_digit).count());
+        if digits > 0 {
+            end += 1 + digits;
+        }
+    }
+    (start <= at && at < end).then_some(start..end)
+}
+
 /// The address-shaped word under the pointer, excluding surrounding punctuation.
 pub fn word(text: &str, at: usize) -> Option<Range<usize>> {
     let allowed = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | '.');
@@ -541,6 +572,20 @@ fn open_system(arg: &std::ffi::OsStr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_names_need_a_known_ending() {
+        let at = |text: &str, needle: &str| super::name(text, text.find(needle).unwrap()).map(|r| text[r].to_owned());
+        assert_eq!(at("as preview-8.mp4, and", "view").as_deref(), Some("preview-8.mp4"));
+        assert_eq!(at("see a.mp4.", "mp4").as_deref(), Some("a.mp4"));
+        assert_eq!(at("[file] -let-down.mp4   B)", "down").as_deref(), Some("-let-down.mp4"));
+        assert_eq!(at("at main.rs:12:4 now", "main").as_deref(), Some("main.rs:12:4"));
+        assert_eq!(at("at main.rs:12:4 now", "2:4").as_deref(), Some("main.rs:12:4"));
+        assert_eq!(at("é main.rs", "main").as_deref(), Some("main.rs"));
+        for (text, needle) in [("e.g. this", "g"), ("v2.1.358", "1"), ("foo.bar", "foo"), (".mp4 only", "mp4"), ("x/a.mp4", "a.mp4"), ("fs.go(x)", "fs"), ("10:42", "42"), ("plain", "plain")] {
+            assert_eq!(at(text, needle), None, "{text}");
+        }
+    }
 
     #[test]
     fn guest_file_urls_convert_decoded_paths_before_opening() {
