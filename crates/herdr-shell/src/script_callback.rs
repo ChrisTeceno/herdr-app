@@ -3,7 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    rc::Weak,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -51,16 +51,22 @@ impl ScriptCallbackRoute {
     }
 
     pub(crate) fn emit(&self, payload: HostValue, window: &mut Window, cx: &mut App) {
-        let target = ROUTES.with_borrow(|routes| {
-            routes
-                .get(&self.0.0)
-                .map(|target| (target.runtime.clone(), target.callback))
-        });
-        let Some((runtime, callback)) = target else {
-            return;
-        };
-        if let Some(runtime) = runtime.upgrade() {
+        if let Some((runtime, callback)) = self.target() {
             runtime.dispatch_host_event(callback, payload, window, cx);
         }
+    }
+
+    /// Reports a link pressed in a list's row: the row's key, then the address.
+    pub(crate) fn emit_item_link(&self, key: &str, url: &str, window: &mut Window, cx: &mut App) {
+        if let Some((runtime, callback)) = self.target() {
+            runtime.dispatch_item_link(callback, key, url, window, cx);
+        }
+    }
+
+    fn target(&self) -> Option<(Rc<ShellRuntime>, CallbackId)> {
+        ROUTES.with_borrow(|routes| {
+            let target = routes.get(&self.0.0)?;
+            Some((target.runtime.upgrade()?, target.callback))
+        })
     }
 }

@@ -3827,6 +3827,20 @@ impl ShellRuntime {
         });
     }
 
+    /// Delivers a click on a link in a row's text: the row's key, then the address.
+    pub(crate) fn dispatch_item_link(
+        self: &Rc<Self>,
+        id: CallbackId,
+        key: &str,
+        url: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.dispatch_item(id, "item link", window, cx, |_, handler, context| {
+            handler.call::<_, ()>((key, url, context))
+        });
+    }
+
     /// Delivers a secondary press on a virtual list row: the row's key, then
     /// the press exactly as `on_mouse_down` would report it, with
     /// `local_position` measured from the row's own box.
@@ -7509,6 +7523,7 @@ impl ShellRuntime {
                 "keep_mounted",
                 "on_item_click",
                 "on_item_secondary_click",
+                "on_item_link_click",
                 "on_change",
                 "token",
                 "on_token_click",
@@ -8510,6 +8525,7 @@ impl ShellRuntime {
             | "on_step"
             | "on_item_click"
             | "on_item_secondary_click"
+            | "on_item_link_click"
             | "on_mouse_move"
             | "on_window_mouse_move"
             | "on_hover"
@@ -10531,6 +10547,7 @@ fn callback_op_name(method: &str) -> Option<&'static str> {
         "on_pinch" => "on_pinch",
         "on_item_click" => "on_item_click",
         "on_item_secondary_click" => "on_item_secondary_click",
+        "on_item_link_click" => "on_item_link_click",
         "on_resize" => "on_resize",
         "on_size_change" => "on_size_change",
         "tab_bar" => "tab_bar",

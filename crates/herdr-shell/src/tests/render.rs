@@ -10580,6 +10580,73 @@ export default class Rows extends View {
     );
 }
 
+#[gpui::test]
+fn a_link_in_a_row_reports_its_key_and_address_and_not_a_click(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { v_flex, v_virtual_list, TextView } from "gpui-base";
+
+export default class Rows extends View {
+  init() { this.items = ["alpha", "beta"]; this.clicked = "none"; this.link = "none"; }
+  render(cx) {
+    return v_flex().w(300).h(200)
+      .child(
+        v_virtual_list("rows", this.items.length, 40, (index) => this.items[index], (range) => {
+          const rows = [];
+          for (let index = range.start; index < range.end; index++) {
+            rows.push(div().h(40).child(TextView.markdown(`t-${index}`, `[\`file-${index}.mp4\`](ref:${index}) and more words after`).selectable(true)));
+          }
+          return rows;
+        })
+          .on_item_click((key, cx) => { this.clicked = key; cx.notify(); })
+          .on_item_link_click((key, url, cx) => { this.link = `${key} ${url}`; cx.notify(); }),
+      )
+      .child(`link ${this.link} clicked ${this.clicked}`);
+  }
+}
+"#;
+    let view_type = runtime.load_source("linked-list.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let window = cx.add_window(move |window, cx| {
+        let view = runtime_for_view
+            .instantiate_view(&view_type, window, cx)
+            .expect("instantiate");
+        RootedScriptView(view)
+    });
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view = window
+        .root(&mut context)
+        .expect("view")
+        .read_with(&context, |root, _| root.0.clone());
+    let mut press = |x: f32, button: gpui::MouseButton| {
+        for _ in 0..3 {
+            context.run_until_parked();
+            context.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let at = point(px(x), px(50.));
+        context.simulate_mouse_move(at, None, Modifiers::default());
+        context.simulate_mouse_down(at, button, Modifiers::default());
+        context.simulate_mouse_up(at, button, Modifiers::default());
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        context.update(|_, cx| {
+            view.read(cx)
+                .snapshot()
+                .map(crate::RenderSnapshot::debug_tree)
+                .unwrap_or_default()
+        })
+    };
+    let tree = press(10., gpui::MouseButton::Right);
+    assert!(tree.contains("link none clicked none"), "a right press is not a link click:\n{tree}");
+    let tree = press(10., gpui::MouseButton::Left);
+    assert!(tree.contains("link beta ref:1 clicked none"), "the link names its row and address:\n{tree}");
+    let tree = press(160., gpui::MouseButton::Left);
+    assert!(tree.contains("clicked beta"), "beside the link it is a click on the row:\n{tree}");
+}
+
 /// Rebuilds the description so that what the item renderer recorded during the
 /// last layout shows up in the tree.
 ///

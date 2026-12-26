@@ -54,7 +54,7 @@
 //! [`Scrollbar`]: gpui_base::Scrollbar
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::{Rc, Weak},
 };
@@ -73,6 +73,7 @@ use crate::{
         components::scrollbar::{SharedScroll, shared_scroll_position},
         materialize_subtree, warn_ignored_key, warn_unhonoured_a11y,
     },
+    script_callback::ScriptCallbackRoute,
     spec::{CallbackId, VirtualListSpec},
 };
 
@@ -153,6 +154,7 @@ pub(in crate::materialize) fn virtual_list(
     let handlers = ItemHandlers {
         click: behavior.on_item_click,
         secondary_click: behavior.on_item_secondary_click,
+        link_click: behavior.on_item_link_click,
     };
     let describe = move |_: &mut VirtualItems,
                          range: Range<usize>,
@@ -268,7 +270,13 @@ pub(in crate::materialize) fn render_range(
             .iter()
             .zip(described.keys())
             .map(|(root, key)| {
+                let link = handlers.link_click.map(|callback| RowLink {
+                    route: ScriptCallbackRoute::new(Rc::downgrade(&runtime), callback),
+                    key: key.clone(),
+                });
+                let outer = ROW_LINK.replace(link);
                 let item = materialize_subtree(&runtime, described.arena(), *root, window, cx);
+                ROW_LINK.set(outer);
                 if handlers.is_empty() {
                     item
                 } else {
@@ -288,6 +296,30 @@ pub(in crate::materialize) struct ItemHandlers {
     pub(in crate::materialize) click: Option<CallbackId>,
     /// `on_item_secondary_click`: the key and the press, on a right press.
     pub(in crate::materialize) secondary_click: Option<CallbackId>,
+    /// `on_item_link_click`: the key and the address, on a link in a row's text.
+    pub(in crate::materialize) link_click: Option<CallbackId>,
+}
+
+/// Where a link in the text of one row reports a click.
+#[derive(Clone)]
+pub(in crate::materialize) struct RowLink {
+    route: ScriptCallbackRoute,
+    key: String,
+}
+
+impl RowLink {
+    pub(in crate::materialize) fn emit(&self, url: &str, window: &mut Window, cx: &mut App) {
+        self.route.emit_item_link(&self.key, url, window, cx);
+    }
+}
+
+thread_local! {
+    /// Set while a row of a list with `on_item_link_click` is turned into elements.
+    static ROW_LINK: RefCell<Option<RowLink>> = const { RefCell::new(None) };
+}
+
+pub(in crate::materialize) fn row_link() -> Option<RowLink> {
+    ROW_LINK.with_borrow(Clone::clone)
 }
 
 impl ItemHandlers {

@@ -1594,6 +1594,18 @@ const ELEMENT_METHODS: &str = r#"    /**
       handler: (key: string, event: MouseButtonEvent, cx: Context) => void,
     ): Self;
     /**
+     * `handler(key, url, cx)` on a click on a link in the Markdown text of a
+     * row of a virtual list. `key` is the row's, and `url` is the link's
+     * address as written, so it can be any name the script gave the link.
+     *
+     * With it, a link in a row never opens in the browser by itself, and a
+     * click on one doesn't reach `on_item_click`. It is how a row with several
+     * links tells them apart.
+     */
+    on_item_link_click<Self extends Element>(this: Self,
+      handler: (key: string, url: string, cx: Context) => void,
+    ): Self;
+    /**
      * `handler(value, cx)`, on a toggle. The script owns the new value.
      *
      * A `Radio` only ever reports `true`. It cannot deselect itself, so an
@@ -4177,6 +4189,7 @@ mod tests {
         "keep_mounted",
         "on_item_click",
         "on_item_secondary_click",
+        "on_item_link_click",
         "on_change",
         "on_step",
         "on_open_change",
